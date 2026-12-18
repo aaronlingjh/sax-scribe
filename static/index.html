@@ -4,42 +4,61 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Sax Scribe 🎷</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎷</text></svg>">
 <script src="https://cdn.jsdelivr.net/npm/opensheetmusicdisplay@1.8.9/build/opensheetmusicdisplay.min.js"></script>
 <style>
 :root{--bg:#12100e;--card:#1e1a17;--line:#3a322b;--fg:#f3ead9;--mut:#a89c88;--acc:#e8a33d;--acc2:#c4541f}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,"PingFang SC","Noto Sans SC",sans-serif}
-header{padding:20px 16px 8px;max-width:980px;margin:auto}
-h1{margin:0;font-size:24px}h1 span{color:var(--acc)}
+header{padding:18px 16px 6px;max-width:980px;margin:auto}
+h1{margin:0;font-size:23px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+h1 span{color:var(--acc)}
+.badge{font-size:11px;padding:2px 8px;border-radius:12px;background:#2d261f;border:1px solid var(--line);color:var(--mut);font-weight:500}
+.badge.gpu{color:#7ee787;border-color:#2ea043}
 .sub{color:var(--mut);font-size:13px}
-main{max-width:980px;margin:auto;padding:8px 16px 60px}
+main{max-width:980px;margin:auto;padding:8px 14px 60px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin:12px 0}
 .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
 label{font-size:12px;color:var(--mut);display:flex;flex-direction:column;gap:3px}
-select,input[type=text],input[type=number]{background:#120f0d;color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:8px;font-size:15px;min-width:0}
+select,input[type=text],input[type=number]{background:#120f0d;color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:8px;font-size:14px;min-width:0;max-width:100%}
 input[type=text]{flex:1;min-width:200px}
-button{background:var(--acc);color:#1b1208;border:0;border-radius:9px;padding:9px 14px;font-weight:600;font-size:14px;cursor:pointer}
+input[type=range]{accent-color:var(--acc);width:110px;cursor:pointer}
+button{background:var(--acc);color:#1b1208;border:0;border-radius:9px;padding:9px 14px;font-weight:600;font-size:14px;cursor:pointer;touch-action:manipulation}
 button.sec{background:#2d261f;color:var(--fg);border:1px solid var(--line)}
 button:disabled{opacity:.5}
 .tabs{display:flex;gap:6px;margin-top:12px}
 .tabs button{flex:1;background:#2d261f;color:var(--mut);border:1px solid var(--line)}
 .tabs button.on{background:var(--acc);color:#1b1208}
-.score{background:#fff;border-radius:10px;padding:6px;margin-top:10px;overflow-x:auto;color:#000}
+.score{background:#fff;border-radius:10px;padding:6px;margin-top:10px;overflow-x:auto;color:#000;position:relative}
 .pill{display:inline-block;background:#2d261f;border:1px solid var(--line);border-radius:20px;padding:3px 10px;margin:2px;font-size:13px}
 .pill b{color:var(--acc)}
 .bars{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px;margin-top:10px}
 .bar{background:#161210;border:1px solid var(--line);border-radius:10px;padding:8px;font-size:13px}
+.bar.now{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc)}
 .bar h4{margin:0 0 4px;font-size:15px;color:var(--acc)}
 .bar small{color:var(--mut)}
-.hide{display:none}
-#msg{color:var(--acc);margin-top:8px;min-height:20px}
+.hide{display:none!important}
+#msg{color:var(--acc);margin-top:8px;min-height:20px;font-size:14px}
 .err{color:#ff7b6b!important}
+.player-box{background:#120f0d;border:1px solid var(--line);border-radius:12px;padding:10px;margin-top:10px}
+.player-box.sticky{position:sticky;top:6px;z-index:20;box-shadow:0 6px 20px rgba(0,0,0,.55)}
+.player-box video{width:100%;max-height:240px;border-radius:8px;background:#000;display:block}
+.player-box audio{width:100%;display:block}
+.mixer{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-top:8px;padding-top:8px;border-top:1px solid #2b241e}
+.mixer label{flex-direction:row;align-items:center;gap:6px;font-size:12px}
+.nowbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;background:#161210;border:1px solid var(--line);border-radius:9px;padding:6px 10px;margin-top:8px;font-size:13px}
+.nowbar b{color:var(--acc)}
+@media (max-width:520px){
+  .player-box video{max-height:190px}
+  input[type=range]{width:86px}
+  button{padding:8px 11px;font-size:13px}
+}
 </style>
 </head>
 <body>
 <header>
-  <h1>🎷 Sax <span>Scribe</span></h1>
-  <div class="sub">上传视频/音频或贴 YouTube 链接 → 自动识别调性 → 萨克斯乐谱、Solo、BGM 伴奏（转谱在云端完成，手机浏览器可用）</div>
+  <h1>🎷 Sax <span>Scribe</span> <span id="hw-badge" class="badge">连接中…</span></h1>
+  <div class="sub">上传视频/音频或贴 YouTube 链接 → 自动识别调性 → 萨克斯乐谱同步播放、Solo、BGM 伴奏</div>
 </header>
 <main>
 <div class="card">
@@ -57,8 +76,8 @@ button:disabled{opacity:.5}
       </select></label>
     <label>转谱引擎
       <select id="engine">
-        <option value="basic">快速：Basic Pitch + 乐器分离（推荐，手机友好）</option>
-        <option value="sheetsage">精准：SheetSage 2（较慢，仅限非商业使用）</option>
+        <option value="basic">快速：Basic Pitch + 乐器分离</option>
+        <option value="sheetsage">精准：SheetSage 2（推荐有 GPU，非商业）</option>
       </select></label>
     <label>分离
       <select id="stem"><option value="other">去掉人声，取乐器</option><option value="vocals">只取人声</option><option value="none">不分离</option></select></label>
@@ -90,10 +109,32 @@ button:disabled{opacity:.5}
   </div>
 
   <div id="p-trans">
+    <div id="media-wrap" class="player-box sticky hide">
+      <video id="vplayer" class="hide" controls playsinline preload="metadata"></video>
+      <audio id="aplayer" class="hide" controls preload="metadata"></audio>
+      <div class="mixer">
+        <label>原视频音量 <input type="range" id="vol-media" min="0" max="100" value="80"><span id="vol-media-v">80%</span></label>
+        <label>萨克斯合成音 <input type="range" id="vol-sax" min="0" max="100" value="35"><span id="vol-sax-v">35%</span></label>
+        <label>速度
+          <select id="rate">
+            <option value="0.5">0.5x</option>
+            <option value="0.75">0.75x</option>
+            <option value="1" selected>1.0x</option>
+            <option value="1.25">1.25x</option>
+          </select></label>
+        <label><input type="checkbox" id="pin-video" checked>置顶视频</label>
+        <label><input type="checkbox" id="auto-page" checked>自动翻页</label>
+      </div>
+    </div>
+
     <div class="row" style="margin-top:10px">
-      <button id="t-play">▶ 播放</button><button class="sec" id="t-stop">■ 停止</button>
+      <button id="t-play">▶ 同步播放</button><button class="sec" id="t-stop">■ 停止</button>
       <button class="sec" id="t-prev">◀</button><span id="t-page" class="sub"></span><button class="sec" id="t-next">▶</button>
       <button class="sec" id="t-xml">下载 MusicXML</button><button class="sec" id="t-mid">下载 MIDI</button>
+    </div>
+    <div class="nowbar" id="t-now">
+      <span>位置：<b id="t-time">0:00</b> · <b id="t-bar">第 1 小节</b></span>
+      <span>当前音（写谱）：<b id="t-note">—</b></span>
     </div>
     <div class="score" id="s-trans"></div>
   </div>
@@ -107,6 +148,7 @@ button:disabled{opacity:.5}
     <div class="row" style="margin-top:8px">
       <button id="s-play">▶ 播放</button><button class="sec" id="s-stop">■ 停止</button>
       <label style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" id="s-bgm" checked>带伴奏</label>
+      <label style="flex-direction:row;align-items:center;gap:6px">音量 <input type="range" id="vol-solo" min="0" max="100" value="85"></label>
       <button class="sec" id="s-xml">下载 MusicXML</button><button class="sec" id="s-mid">下载 MIDI</button>
     </div>
     <div class="score" id="s-solo"></div>
@@ -116,6 +158,7 @@ button:disabled{opacity:.5}
   <div id="p-bgm" class="hide">
     <div class="row" style="margin-top:10px">
       <button id="b-play">▶ 播放 BGM（循环）</button><button class="sec" id="b-stop">■ 停止</button>
+      <label style="flex-direction:row;align-items:center;gap:6px">音量 <input type="range" id="vol-bgm" min="0" max="100" value="85"></label>
     </div>
     <div class="sub" style="margin-top:6px">下面每个小节告诉你该吹什么音阶和和弦音（已按你选的萨克斯写谱音高）。</div>
     <div class="bars" id="g-bgm"></div>

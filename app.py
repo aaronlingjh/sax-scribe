@@ -1,15 +1,35 @@
-"""Sax Scribe backend: audio/video/YouTube -> monophonic note list (concert pitch)."""
-import os, shutil, subprocess, tempfile, threading, uuid
+"""Sax Scribe backend: audio/video/YouTube -> monophonic note list (concert pitch) + media streaming."""
+import mimetypes, os, shutil, subprocess, tempfile, threading, uuid
 from pathlib import Path
 
 import imageio_ffmpeg
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
 MAX_SECONDS = int(os.environ.get("MAX_SECONDS", "300"))
+MEDIA_DIR = Path(tempfile.gettempdir()) / "sax_scribe_media"
+MEDIA_DIR.mkdir(parents=True, exist_ok=True)
 app = FastAPI()
 JOBS: dict = {}
+JOB_ORDER: list[str] = []
+
+
+def _cuda_available() -> bool:
+    try:
+        import torch
+        return bool(torch.cuda.is_available())
+    except Exception:
+        return False
+
+
+def _cleanup_old_media(keep: int = 10):
+    while len(JOB_ORDER) > keep:
+        old = JOB_ORDER.pop(0)
+        shutil.rmtree(MEDIA_DIR / old, ignore_errors=True)
+        if old in JOBS:
+            JOBS[old].pop("media_path", None)
 
 
 def to_wav(src: str, dst: str):
@@ -19,11 +39,42 @@ def to_wav(src: str, dst: str):
 
 def download(url: str, folder: str) -> str:
     import yt_dlp
-    opts = {"format": "bestaudio/best", "outtmpl": f"{folder}/dl.%(ext)s",
-            "noplaylist": True, "quiet": True, "ffmpeg_location": FFMPEG}
-    with yt_dlp.YoutubeDL(opts) as y:
-        info = y.extract_info(url, download=True)
-        return y.prepare_filename(info)
+    # Prefer mp4 video+audio up to 720p so the browser can play video in sync; fallback to bestaudio.
+    for fmt in ("best[height<=720][ext=mp4]/bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+                "bestaudio/best"):
+        try:
+            opts = {
+                "format": fmt,
+                "outtmpl": f"{folder}/dl.%(ext)s",
+                "noplaylist": True,
+                "quiet": True,
+                "merge_output_format": "mp4",
+                "ffmpeg_location": FFMPEG,
+            }
+            with yt_dlp.YoutubeDL(opts) as y:
+                info = y.extract_info(url, download=True)
+                p = Path(y.prepare_filename(info))
+                if p.exists():
+                    return str(p)
+                mp4 = p.with_suffix(".mp4")
+                if mp4.exists():
+                    return str(mp4)
+                for f in Path(folder).glob("dl.*"):
+                    return str(f)
+        except Exception:
+            if fmt == "bestaudio/best":
+                raise
+    raise RuntimeError("Download failed")
+
+
+def _media_kind(path: str) -> str:
+    ext = Path(path).suffix.lower()
+    if ext in {".mp4", ".webm", ".mov", ".m4v", ".mkv", ".ogv"}:
+        return "video"
+    mime, _ = mimetypes.guess_type(path)
+    if mime and mime.startswith("video/"):
+        return "video"
+    return "audio"
 
 
 def mono_cleanup(events):
@@ -52,9 +103,10 @@ MIN = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17]
 
 
 def analyze(wav):
-    """Tempo, key (Krumhansl-Schmuckler) and a rough chord per bar."""
+    """Tempo, key (Krumhansl-Schmuckler), duration, and a rough chord per bar."""
     import numpy as np, librosa
     y, sr = librosa.load(wav, sr=22050)
+    duration = float(len(y) / sr)
     tempo, beats = librosa.beat.beat_track(y=y, sr=sr)
     bpm = float(np.atleast_1d(tempo)[0]) or 100.0
     while bpm < 70:
@@ -71,7 +123,6 @@ def analyze(wav):
             if c > best[0]:
                 best = (c, t, mode)
     _, tonic, mode = best
-    # chord templates: (quality, intervals)
     quals = [("maj", [0, 4, 7]), ("min", [0, 3, 7]), ("dom", [0, 4, 7, 10])]
     tpls = []
     for q, iv in quals:
@@ -91,16 +142,22 @@ def analyze(wav):
             r, q, _ = max(tpls, key=lambda x: float(c @ x[2]) - (0.04 if x[1] == "dom" else 0))
             chords.append({"root": int(r), "q": q})
         k += 1
-    return {"bpm": int(round(bpm)), "key": {"tonic": int(tonic), "mode": mode}, "chords": chords}
+    return {
+        "bpm": int(round(bpm)),
+        "duration": round(duration, 2),
+        "key": {"tonic": int(tonic), "mode": mode},
+        "chords": chords,
+    }
 
 
 def separate(src, tmp, stem):
-    """Split with Demucs; return path of the requested stem (other = violin/instruments)."""
+    """Split with Demucs (auto CUDA if available); return path of the requested stem."""
     import sys
     hi = f"{tmp}/hi.wav"
     subprocess.run([FFMPEG, "-y", "-i", src, "-t", str(MAX_SECONDS), "-ac", "2", "-ar", "44100", hi],
                    check=True, capture_output=True)
-    subprocess.run([sys.executable, "-m", "demucs", "-n", "htdemucs", "-d", "cpu", "--segment", "7",
+    dev = "cuda" if _cuda_available() else "cpu"
+    subprocess.run([sys.executable, "-m", "demucs", "-n", "htdemucs", "-d", dev, "--segment", "7",
                     "-o", f"{tmp}/sep", hi], check=True, capture_output=True)
     return f"{tmp}/sep/htdemucs/hi/{stem}.wav"
 
@@ -109,7 +166,7 @@ _SS = {}
 
 
 def sheetsage(wav):
-    """SheetSage2-Refined heads (no decoder): melody notes + key + tempo. CPU ok, weights CC BY-NC."""
+    """SheetSage2-Refined heads (no decoder): melody notes + key + tempo. Auto CUDA/CPU, weights CC BY-NC."""
     import numpy as np
     from sheetsage2_refined.melody import HeadMelody
     from sheetsage2_refined.keys import HeadKeys
@@ -138,16 +195,27 @@ def sheetsage(wav):
 def run(job_id, path, url, stem="other", engine="basic"):
     job = JOBS[job_id]
     tmp = tempfile.mkdtemp()
+    media_dir = MEDIA_DIR / job_id
+    media_dir.mkdir(parents=True, exist_ok=True)
     try:
         if url:
             job["status"] = "downloading"
             try:
-                path = download(url, tmp)
+                path = download(url, str(media_dir))
             except Exception:
-                raise RuntimeError("YouTube \u62d2\u7edd\u4e86\u670d\u52a1\u5668\u4e0b\u8f7d\uff08\u5e38\u89c1\uff09\u3002\u8bf7\u628a\u89c6\u9891/\u97f3\u9891\u6587\u4ef6\u4e0a\u4f20\u3002")
+                raise RuntimeError("YouTube 拒绝了服务器下载（常见）。请把视频/音频文件上传，或在本地电脑运行。")
+        # Keep media file for synchronized playback
+        media_path = Path(path)
+        if media_path.parent != media_dir:
+            dst_media = media_dir / f"media{media_path.suffix or '.bin'}"
+            shutil.copy2(media_path, dst_media)
+            media_path = dst_media
+        job["media_path"] = str(media_path)
+        media_info = {"media_url": f"/api/media/{job_id}", "media_type": _media_kind(str(media_path))}
+
         job["status"] = "converting"
         wav = f"{tmp}/a.wav"
-        to_wav(path, wav)
+        to_wav(str(media_path), wav)
         src = wav
         if engine == "sheetsage":
             job["status"] = "sheetsage"
@@ -155,13 +223,17 @@ def run(job_id, path, url, stem="other", engine="basic"):
             job["status"] = "analyzing key"
             analysis = analyze(wav)
             analysis.update({k: v for k, v in ss.items() if k != "notes"})
-            job["result"] = {**analysis, "engine": "sheetsage",
-                             "notes": [{"s": round(a, 3), "e": round(b, 3), "p": int(p)} for a, b, p in ss["notes"]]}
+            job["result"] = {
+                **analysis,
+                **media_info,
+                "engine": "sheetsage",
+                "notes": [{"s": round(a, 3), "e": round(b, 3), "p": int(p)} for a, b, p in ss["notes"]],
+            }
             job["status"] = "done"
             return
         if stem in ("other", "vocals"):
             job["status"] = "separating"
-            src = separate(path, tmp, stem)
+            src = separate(str(media_path), tmp, stem)
         job["status"] = "transcribing"
         from basic_pitch.inference import predict
         _, midi, _ = predict(src, minimum_note_length=80, minimum_frequency=100,
@@ -170,8 +242,12 @@ def run(job_id, path, url, stem="other", engine="basic"):
         notes = mono_cleanup(ev)
         job["status"] = "analyzing key"
         analysis = analyze(wav)
-        job["result"] = {**analysis,
-                         "notes": [{"s": round(s, 3), "e": round(e, 3), "p": int(p)} for s, e, p in notes]}
+        job["result"] = {
+            **analysis,
+            **media_info,
+            "engine": "basic",
+            "notes": [{"s": round(s, 3), "e": round(e, 3), "p": int(p)} for s, e, p in notes],
+        }
         job["status"] = "done"
     except Exception as ex:  # noqa
         job["status"], job["error"] = "error", str(ex)[:300]
@@ -179,17 +255,31 @@ def run(job_id, path, url, stem="other", engine="basic"):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+@app.get("/api/info")
+def info():
+    return {"cuda": _cuda_available()}
+
+
 @app.post("/api/transcribe")
-async def transcribe(file: UploadFile | None = File(None), url: str = Form(""), stem: str = Form("other"), engine: str = Form("basic")):
+async def transcribe(
+    file: UploadFile | None = File(None),
+    url: str = Form(""),
+    stem: str = Form("other"),
+    engine: str = Form("basic"),
+):
     if not file and not url.strip():
         raise HTTPException(400, "Provide a file or a link")
+    jid = uuid.uuid4().hex
+    JOB_ORDER.append(jid)
+    _cleanup_old_media()
     path = None
     if file:
-        d = tempfile.mkdtemp()
-        path = f"{d}/{uuid.uuid4().hex}{Path(file.filename or 'x').suffix}"
+        media_dir = MEDIA_DIR / jid
+        media_dir.mkdir(parents=True, exist_ok=True)
+        ext = Path(file.filename or "audio.bin").suffix or ".bin"
+        path = str(media_dir / f"media{ext}")
         with open(path, "wb") as f:
             shutil.copyfileobj(file.file, f)
-    jid = uuid.uuid4().hex
     JOBS[jid] = {"status": "queued"}
     threading.Thread(target=run, args=(jid, path, url.strip() or None, stem, engine), daemon=True).start()
     return {"id": jid}
@@ -199,7 +289,19 @@ async def transcribe(file: UploadFile | None = File(None), url: str = Form(""), 
 def job(jid: str):
     if jid not in JOBS:
         raise HTTPException(404)
-    return JOBS[jid]
+    j = JOBS[jid]
+    return {k: v for k, v in j.items() if k != "media_path"}
+
+
+@app.get("/api/media/{jid}")
+def media(jid: str):
+    if jid not in JOBS or "media_path" not in JOBS[jid]:
+        raise HTTPException(404)
+    p = Path(JOBS[jid]["media_path"])
+    if not p.exists():
+        raise HTTPException(404)
+    mime, _ = mimetypes.guess_type(str(p))
+    return FileResponse(str(p), media_type=mime or "application/octet-stream")
 
 
 app.mount("/", StaticFiles(directory="static", html=True), name="static")

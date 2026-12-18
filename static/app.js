@@ -3,8 +3,20 @@ const $ = s => document.querySelector(s);
 const SAX = { alto: 9, tenor: 14, soprano: 2, bari: 21 };
 const NS = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
 const NF = ['C','Db','D','Eb','E','F','Gb','G','Ab','A','Bb','B'];
-const S = { key:{tonic:0,mode:'major'}, target:0, bpm:100, notes:null, songChords:null,
-  solo:null, soloChords:null, tab:'trans', page:0, dirty:{} };
+const PER_PAGE = 16;
+const S = {
+  key: { tonic: 0, mode: 'major' }, target: 0, bpm: 100,
+  notes: null, songChords: null, solo: null, soloChords: null,
+  tab: 'trans', page: 0, mediaUrl: null, mediaType: null,
+  rendering: false, lastSyncedNoteIdx: -1
+};
+
+/* ---------- hardware badge ---------- */
+fetch('/api/info').then(r => r.json()).then(d => {
+  const b = $('#hw-badge');
+  if (d.cuda) { b.textContent = 'GPU (CUDA) 加速'; b.classList.add('gpu'); }
+  else { b.textContent = 'CPU 模式'; }
+}).catch(() => { $('#hw-badge').textContent = '本地模式'; });
 
 /* ---------- theory ---------- */
 const Q = {
@@ -121,11 +133,12 @@ const TYPES = { 16:['whole',0], 12:['half',1], 8:['half',0], 6:['quarter',1], 4:
 const SIZES = [16,12,8,6,4,3,2,1];
 const spell = (m, fl) => { const n = (fl ? NF : NS)[mod(m)]; return { step: n[0], alter: n.length > 1 ? (n[1] === '#' ? 1 : -1) : 0, oct: Math.floor(m / 12) - 1 }; };
 function octFit(ws) {
+  if (!ws.length) return 0;
   let best = 0, bc = 1e9;
   for (let k = -3; k <= 3; k++) { const c = ws.filter(p => p + 12 * k < 58 || p + 12 * k > 89).length + Math.abs(k) * .01; if (c < bc) { bc = c; best = k; } }
   return 12 * best;
 }
-function buildXML(items, o) { // items: {st,d,p(concert orig)}; o:{chords,m0,m1,title,bpm}
+function buildXML(items, o) {
   const wk = writtenKey(), fl = wk.fifths < 0, T = tr();
   const ws = items.map(n => n.p + T), of = octFit(ws);
   const its = items.map((n, i) => ({ st: n.st, d: n.d, p: ws[i] + of }));
@@ -149,7 +162,7 @@ function buildXML(items, o) { // items: {st,d,p(concert orig)}; o:{chords,m0,m1,
   };
   for (let m = o.m0; m < o.m1; m++) {
     const w0 = m * 16, w1 = w0 + 16;
-    x += `<measure number="${m - o.m0 + 1}">`;
+    x += `<measure number="${m + 1}">`;
     if (m === o.m0) {
       x += `<attributes><divisions>4</divisions><key><fifths>${wk.fifths}</fifths><mode>${wk.mode}</mode></key><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>`;
       x += `<direction placement="above"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${o.bpm}</per-minute></metronome></direction-type><sound tempo="${o.bpm}"/></direction>`;
@@ -171,10 +184,11 @@ function buildXML(items, o) { // items: {st,d,p(concert orig)}; o:{chords,m0,m1,
   }
   return x + '</part></score-partwise>';
 }
+// Align quantized steps directly to t = 0 so score measure/beat matches video currentTime 1:1.
 function quantize(notes, bpm) {
   if (!notes.length) return [];
-  const sx = 60 / bpm / 4, t0 = notes[0].s;
-  return notes.map(n => ({ st: Math.round((n.s - t0) / sx), d: Math.max(1, Math.round((n.e - n.s) / sx)), p: n.p }));
+  const sx = 60 / bpm / 4;
+  return notes.map(n => ({ st: Math.max(0, Math.round(n.s / sx)), d: Math.max(1, Math.round((n.e - n.s) / sx)), p: n.p }));
 }
 
 /* ---------- MIDI ---------- */
@@ -184,27 +198,49 @@ function makeMidi(items, bpm) {
   items.forEach(n => { ev.push([n.st * 120, 1, n.p + shift()]); ev.push([(n.st + n.d) * 120, 0, n.p + shift()]); });
   ev.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   const mpq = Math.round(6e7 / bpm);
-  let tr = [0, 0xff, 0x51, 3, (mpq >> 16) & 255, (mpq >> 8) & 255, mpq & 255, 0, 0xc0, 65];
+  let trk = [0, 0xff, 0x51, 3, (mpq >> 16) & 255, (mpq >> 8) & 255, mpq & 255, 0, 0xc0, 65];
   let last = 0;
-  ev.forEach(([t, on, p]) => { tr.push(...vlq(t - last), on ? 0x90 : 0x80, p, on ? 90 : 0); last = t; });
-  tr.push(0, 0xff, 0x2f, 0);
-  const hd = [0x4d,0x54,0x68,0x64,0,0,0,6,0,0,0,1,480 >> 8,480 & 255], n = tr.length;
-  return new Uint8Array([...hd, 0x4d,0x54,0x72,0x6b, (n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255, ...tr]);
+  ev.forEach(([t, on, p]) => { trk.push(...vlq(t - last), on ? 0x90 : 0x80, p, on ? 90 : 0); last = t; });
+  trk.push(0, 0xff, 0x2f, 0);
+  const hd = [0x4d,0x54,0x68,0x64,0,0,0,6,0,0,0,1,480 >> 8,480 & 255], n = trk.length;
+  return new Uint8Array([...hd, 0x4d,0x54,0x72,0x6b, (n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255, ...trk]);
 }
 function download(name, data, type) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([data], { type })); a.download = name; a.click();
 }
 
-/* ---------- audio ---------- */
-let ctx, master, timers = [], noiseBuf;
+/* ---------- audio & synth ---------- */
+let ctx, master, timers = [], noiseBuf, rafId = 0, synthPlay = null;
 const hz = m => 440 * Math.pow(2, (m - 69) / 12);
 function initAudio() {
   if (!ctx) { ctx = new (window.AudioContext || window.webkitAudioContext)(); noiseBuf = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate); const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; }
   if (ctx.state === 'suspended') ctx.resume();
 }
-function stopAll() { if (master) { master.gain.cancelScheduledValues(0); master.gain.value = 0; master.disconnect(); master = null; } timers.forEach(clearTimeout); timers = []; }
-function newMaster() { stopAll(); master = ctx.createGain(); master.gain.value = .9; master.connect(ctx.destination); }
+function activePlayer() {
+  if (!S.mediaUrl) return null;
+  return S.mediaType === 'video' ? $('#vplayer') : $('#aplayer');
+}
+function stopSynth() {
+  if (master) { master.gain.cancelScheduledValues(0); master.gain.value = 0; master.disconnect(); master = null; }
+  timers.forEach(clearTimeout); timers = [];
+  synthPlay = null;
+}
+function stopAll() {
+  stopSynth();
+  if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+  const p = activePlayer();
+  if (p && !p.paused) p.pause();
+  S.lastSyncedNoteIdx = -1;
+  document.querySelectorAll('.bar.now').forEach(x => x.classList.remove('now'));
+}
+function newMaster(vol = 0.85) {
+  stopSynth();
+  master = ctx.createGain();
+  master.gain.value = vol;
+  master.connect(ctx.destination);
+}
 function voice(t, dur, m, type, vol, lp, vib) {
+  if (!master || vol <= 0.001) return;
   const o = ctx.createOscillator(), f = ctx.createBiquadFilter(), g = ctx.createGain();
   o.type = type; o.frequency.value = hz(m); f.type = 'lowpass'; f.frequency.value = lp;
   g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol, t + .02);
@@ -213,8 +249,9 @@ function voice(t, dur, m, type, vol, lp, vib) {
   if (vib) { const l = ctx.createOscillator(), lg = ctx.createGain(); l.frequency.value = 5.5; lg.gain.value = 10; l.connect(lg); lg.connect(o.detune); l.start(t); l.stop(t + dur + .05); }
   o.start(t); o.stop(t + dur + .06);
 }
-const sax = (t, d, m) => { voice(t, d, m, 'sawtooth', .16, 2200, true); voice(t, d, m, 'square', .05, 1200, true); };
+const sax = (t, d, m, scale = 1) => { voice(t, d, m, 'sawtooth', .16 * scale, 2200, true); voice(t, d, m, 'square', .05 * scale, 1200, true); };
 function drum(t, kind, vol) {
+  if (!master) return;
   if (kind === 'k') { const o = ctx.createOscillator(), g = ctx.createGain(); o.frequency.setValueAtTime(140, t); o.frequency.exponentialRampToValueAtTime(40, t + .12); g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(.001, t + .2); o.connect(g); g.connect(master); o.start(t); o.stop(t + .22); return; }
   const s = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain(); s.buffer = noiseBuf;
   f.type = kind === 's' ? 'bandpass' : 'highpass'; f.frequency.value = kind === 's' ? 1800 : 7000;
@@ -228,8 +265,8 @@ const DR = {
   ballad:['1000000000100000','0000100000001000','1010101010101010']
 };
 const COMP = { pop:[[0,16]], ballad:[[0,16]], rock:[[0,8],[8,8]], funk:[[3,2],[6,2],[10,1],[14,2]], jazz:[[0,6],[10,4]], bossa:[[0,3],[3,3],[8,3],[11,3]], blues:[[0,4],[4,4],[8,4],[12,4]] };
-function bassLine(g, c, next, flat) {
-  const r = 36 + mod(c.root - 36), ct = c.ct, sx = [];
+function bassLine(g, c, next) {
+  const r = 36 + mod(c.root - 36), ct = c.ct;
   const iv = i => r + (ct[i] ?? ct[0]);
   if (g === 'jazz' || g === 'blues') {
     const nr = 36 + mod(next.root - 36);
@@ -251,24 +288,231 @@ function scheduleBar(t0, g, c, next, sx, swing) {
   COMP[g].forEach(([s, l]) => c.ct.forEach(i => { const m = 52 + mod(c.root + i - 52); voice(t0 + s * sx + sw(s), l * sx * .95, m, 'triangle', .07, 1800, false); }));
 }
 function playBGM(chords, loops) {
-  initAudio(); newMaster();
+  initAudio(); stopAll(); newMaster(+$('#vol-bgm').value / 100);
   const g = $('#genre').value, sx = 60 / S.bpm / 4, swing = g === 'jazz' || g === 'blues', t0 = ctx.currentTime + .15;
   for (let l = 0; l < loops; l++) chords.forEach((c, i) => scheduleBar(t0 + (l * chords.length + i) * 16 * sx, g, c, chords[(i + 1) % chords.length], sx, swing));
+  const totalSec = loops * chords.length * 16 * sx;
+  synthPlay = { kind: 'bgm', t0, totalSec, barSec: 16 * sx, bars: chords.length };
+  startSyncLoop();
 }
-function playItems(items, withBGM, chords) {
-  initAudio(); newMaster();
+function playSolo(items, withBGM, chords) {
+  initAudio(); stopAll(); newMaster(+$('#vol-solo').value / 100);
   const g = $('#genre').value, sx = 60 / S.bpm / 4, swing = g === 'jazz' || g === 'blues', t0 = ctx.currentTime + .15, sh = shift();
   items.forEach(n => sax(t0 + n.st * sx + ((swing && n.st % 4 === 2) ? sx * .67 : 0), n.d * sx * .95, n.p + sh));
   if (withBGM) chords.forEach((c, i) => scheduleBar(t0 + i * 16 * sx, g, c, chords[(i + 1) % chords.length], sx, swing));
+  const totalSec = chords.length * 16 * sx;
+  synthPlay = { kind: 'solo', t0, totalSec, sx, bars: chords.length };
+  startSyncLoop();
 }
 
-/* ---------- views ---------- */
+/* ---------- OSMD cursor & synchronized playback ---------- */
 const osmds = {};
 async function draw(id, xml) {
   const el = $('#s-' + id);
-  if (!osmds[id]) osmds[id] = new opensheetmusicdisplay.OpenSheetMusicDisplay(el, { autoResize: true, drawTitle: true, backend: 'svg' });
-  await osmds[id].load(xml); osmds[id].render();
+  if (!osmds[id]) {
+    osmds[id] = new opensheetmusicdisplay.OpenSheetMusicDisplay(el, {
+      autoResize: true, drawTitle: true, backend: 'svg', followCursor: false
+    });
+  }
+  await osmds[id].load(xml);
+  osmds[id].render();
+  if (osmds[id].cursor) {
+    osmds[id].cursor.reset();
+    osmds[id].cursor.show();
+  }
 }
+
+function fmtTime(sec) {
+  sec = Math.max(0, Math.floor(sec));
+  return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+}
+
+function moveCursorToWhole(id, targetWhole) {
+  const osmd = osmds[id];
+  if (!osmd || !osmd.cursor || !osmd.cursor.iterator) return;
+  const cur = osmd.cursor;
+  if (cur.hidden) cur.show();
+  let v = cur.iterator.EndReached ? Infinity : cur.iterator.currentTimeStamp.RealValue;
+  if (targetWhole + 1e-4 < v) {
+    cur.reset();
+    v = cur.iterator.EndReached ? Infinity : cur.iterator.currentTimeStamp.RealValue;
+  }
+  let guard = 0;
+  while (!cur.iterator.EndReached && guard++ < 800) {
+    const curVal = cur.iterator.currentTimeStamp.RealValue;
+    cur.next();
+    if (cur.iterator.EndReached) break;
+    const nextVal = cur.iterator.currentTimeStamp.RealValue;
+    if (nextVal > targetWhole + 1e-4) {
+      cur.previous();
+      break;
+    }
+    if (nextVal <= curVal) break;
+  }
+  cur.update();
+  const cel = cur.cursorElement;
+  if (cel && cel.getBoundingClientRect) {
+    const r = cel.getBoundingClientRect();
+    if (r.top < 110 || r.bottom > window.innerHeight - 40) {
+      cel.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }
+}
+
+function updateNowLabel(sec) {
+  const sx = 60 / S.bpm / 4;
+  const bar = Math.floor(sec / (16 * sx)) + 1;
+  $('#t-time').textContent = fmtTime(sec);
+  $('#t-bar').textContent = `第 ${bar} 小节`;
+  if (S.notes && S.notes.length) {
+    const n = S.notes.find(x => sec >= x.s && sec <= x.e);
+    if (n) {
+      const wk = writtenKey(), fl = wk.fifths < 0;
+      const ws = S.notes.map(x => x.p + tr()), of = octFit(ws);
+      const sp = spell(n.p + tr() + of, fl);
+      const alt = sp.alter === 1 ? '#' : sp.alter === -1 ? 'b' : '';
+      $('#t-note').textContent = `${sp.step}${alt}${sp.oct}`;
+    } else {
+      $('#t-note').textContent = '—';
+    }
+  }
+}
+
+function syncTransAtTime(sec, fromMedia) {
+  if (!S.notes || !S.notes.length) return;
+  updateNowLabel(sec);
+  const sx = 60 / S.bpm / 4;
+  const step = sec / sx;
+  const bar = Math.floor(step / 16);
+  const tb = totalBars();
+  const pages = Math.max(1, Math.ceil(tb / PER_PAGE));
+  const targetPage = Math.max(0, Math.min(pages - 1, Math.floor(bar / PER_PAGE)));
+
+  if (targetPage !== S.page && $('#auto-page').checked && !S.rendering) {
+    S.page = targetPage;
+    S.rendering = true;
+    render().finally(() => {
+      S.rendering = false;
+      moveCursorToWhole('trans', Math.max(0, (step - S.page * PER_PAGE * 16) / 16));
+    });
+  } else if (!S.rendering && targetPage === S.page) {
+    moveCursorToWhole('trans', Math.max(0, (step - S.page * PER_PAGE * 16) / 16));
+  }
+
+  // Optional overlaid synth sax synced to media playback
+  if (fromMedia) {
+    const saxVol = +$('#vol-sax').value / 100;
+    const rate = +$('#rate').value || 1;
+    if (saxVol > 0.01) {
+      initAudio();
+      if (!master) { master = ctx.createGain(); master.gain.value = 1; master.connect(ctx.destination); }
+      for (let i = Math.max(0, S.lastSyncedNoteIdx + 1); i < S.notes.length; i++) {
+        const n = S.notes[i];
+        if (n.s > sec + 0.06) break;
+        if (n.s >= sec - 0.12) {
+          sax(ctx.currentTime + 0.01, Math.max(0.06, (n.e - n.s) / rate), n.p + shift(), saxVol * 1.1);
+          S.lastSyncedNoteIdx = i;
+        } else if (n.s < sec - 0.12) {
+          S.lastSyncedNoteIdx = i;
+        }
+      }
+    }
+  }
+}
+
+function startSyncLoop() {
+  if (rafId) cancelAnimationFrame(rafId);
+  const tick = () => {
+    const p = activePlayer();
+    if (S.tab === 'trans' && p && !p.paused && !p.ended) {
+      syncTransAtTime(p.currentTime, true);
+      rafId = requestAnimationFrame(tick);
+      return;
+    }
+    if (synthPlay && ctx) {
+      const elapsed = ctx.currentTime - synthPlay.t0;
+      if (elapsed >= synthPlay.totalSec + 0.2) {
+        synthPlay = null;
+        document.querySelectorAll('.bar.now').forEach(x => x.classList.remove('now'));
+        return;
+      }
+      if (elapsed >= 0) {
+        if (synthPlay.kind === 'trans') {
+          syncTransAtTime(elapsed, false);
+        } else if (synthPlay.kind === 'solo') {
+          const whole = elapsed / (16 * synthPlay.sx);
+          moveCursorToWhole('solo', whole);
+          const bi = Math.min(synthPlay.bars - 1, Math.floor(whole));
+          document.querySelectorAll('#g-solo .bar').forEach((el, i) => el.classList.toggle('now', i === bi));
+        } else if (synthPlay.kind === 'bgm') {
+          const bi = Math.floor(elapsed / synthPlay.barSec) % synthPlay.bars;
+          document.querySelectorAll('#g-bgm .bar').forEach((el, i) => el.classList.toggle('now', i === bi));
+        }
+      }
+      rafId = requestAnimationFrame(tick);
+      return;
+    }
+    rafId = 0;
+  };
+  rafId = requestAnimationFrame(tick);
+}
+
+/* ---------- media player setup ---------- */
+function setupMedia(url, type) {
+  S.mediaUrl = url;
+  S.mediaType = type;
+  const wrap = $('#media-wrap'), vp = $('#vplayer'), ap = $('#aplayer');
+  vp.pause(); ap.pause();
+  vp.classList.add('hide'); ap.classList.add('hide');
+  if (!url) { wrap.classList.add('hide'); return; }
+  wrap.classList.remove('hide');
+  const el = type === 'video' ? vp : ap;
+  el.src = url;
+  el.volume = +$('#vol-media').value / 100;
+  el.playbackRate = +$('#rate').value || 1;
+  el.classList.remove('hide');
+}
+
+[$('#vplayer'), $('#aplayer')].forEach(el => {
+  el.addEventListener('play', () => {
+    stopSynth();
+    S.lastSyncedNoteIdx = -1;
+    if (S.notes) {
+      const t = el.currentTime;
+      for (let i = 0; i < S.notes.length; i++) if (S.notes[i].s < t - 0.05) S.lastSyncedNoteIdx = i;
+    }
+    startSyncLoop();
+  });
+  el.addEventListener('seeked', () => {
+    S.lastSyncedNoteIdx = -1;
+    if (S.notes) {
+      const t = el.currentTime;
+      for (let i = 0; i < S.notes.length; i++) if (S.notes[i].s < t - 0.05) S.lastSyncedNoteIdx = i;
+    }
+    syncTransAtTime(el.currentTime, false);
+  });
+  el.addEventListener('timeupdate', () => {
+    if (el.paused) syncTransAtTime(el.currentTime, false);
+  });
+});
+
+$('#vol-media').oninput = () => {
+  const v = +$('#vol-media').value;
+  $('#vol-media-v').textContent = v + '%';
+  $('#vplayer').volume = v / 100;
+  $('#aplayer').volume = v / 100;
+};
+$('#vol-sax').oninput = () => { $('#vol-sax-v').textContent = $('#vol-sax').value + '%'; };
+$('#vol-solo').oninput = () => { if (master && synthPlay && synthPlay.kind === 'solo') master.gain.value = +$('#vol-solo').value / 100; };
+$('#vol-bgm').oninput = () => { if (master && synthPlay && synthPlay.kind === 'bgm') master.gain.value = +$('#vol-bgm').value / 100; };
+$('#rate').onchange = () => {
+  const r = +$('#rate').value || 1;
+  $('#vplayer').playbackRate = r;
+  $('#aplayer').playbackRate = r;
+};
+$('#pin-video').onchange = () => { $('#media-wrap').classList.toggle('sticky', $('#pin-video').checked); };
+
+/* ---------- views ---------- */
 const wname = (c, fl) => nm(c.root + tr(), fl) + c.sfx;
 function keyName(t, mode) { return nm(t, flatsFor(t, mode)) + (mode === 'minor' ? ' minor' : ' major'); }
 function updateInfo() {
@@ -295,11 +539,11 @@ async function render() {
   updateInfo();
   const t = S.tab;
   if (t === 'trans') {
-    const tb = totalBars(), per = 24, pages = Math.max(1, Math.ceil(tb / per));
+    const tb = totalBars(), pages = Math.max(1, Math.ceil(tb / PER_PAGE));
     S.page = Math.min(S.page, pages - 1);
     $('#t-page').textContent = `第 ${S.page + 1}/${pages} 页（共 ${tb} 小节）`;
     if (!tb) { $('#s-trans').innerHTML = '<p style="padding:14px">还没有转录结果：请上传歌曲或贴链接。</p>'; return; }
-    await draw('trans', buildXML(transItems(), { m0: S.page * per, m1: Math.min(tb, (S.page + 1) * per), title: 'Transcription', bpm: S.bpm }));
+    await draw('trans', buildXML(transItems(), { m0: S.page * PER_PAGE, m1: Math.min(tb, (S.page + 1) * PER_PAGE), title: 'Transcription', bpm: S.bpm }));
   } else if (t === 'solo') {
     if (!S.solo) { const b = +$('#sbars').value; const r = genSolo(b); S.solo = r.notes; S.soloChords = r.chords; }
     await draw('solo', buildXML(S.solo, { chords: S.soloChords, m0: 0, m1: S.soloChords.length, title: 'Solo', bpm: S.bpm }));
@@ -316,7 +560,7 @@ function fillKeys() {
 }
 fillKeys();
 function showMain() { $('#main').classList.remove('hide'); $('#okey').value = S.key.tonic; $('#omode').value = S.key.mode; $('#tkey').value = S.target; $('#bpm').value = S.bpm; S.solo = null; render(); }
-$('#manual').onclick = () => { S.notes = null; S.songChords = null; $('#csrc').value = 'genre'; showMain(); $('#msg').textContent = '手动模式：选好调、风格后，到 Solo / BGM 页签。'; };
+$('#manual').onclick = () => { S.notes = null; S.songChords = null; setupMedia(null, null); $('#csrc').value = 'genre'; showMain(); $('#msg').textContent = '手动模式：选好调、风格后，到 Solo / BGM 页签。'; };
 document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
   stopAll(); S.tab = b.dataset.t;
   document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
@@ -333,33 +577,46 @@ $('#t-prev').onclick = () => { S.page = Math.max(0, S.page - 1); render(); };
 $('#t-next').onclick = () => { S.page++; render(); };
 $('#t-stop').onclick = $('#s-stop').onclick = $('#b-stop').onclick = stopAll;
 $('#t-play').onclick = () => {
-  if (!S.notes || !S.notes.length) return; initAudio(); newMaster(); const t0 = ctx.currentTime + .15, base = S.notes[0].s;
-  S.notes.forEach(n => sax(t0 + n.s - base, n.e - n.s, n.p + shift()));
+  const p = activePlayer();
+  if (p) {
+    if (p.paused) p.play(); else p.pause();
+    return;
+  }
+  if (!S.notes || !S.notes.length) return;
+  initAudio(); stopAll(); newMaster(Math.max(0.2, +$('#vol-sax').value / 100 || 0.85));
+  const t0 = ctx.currentTime + .15;
+  S.notes.forEach(n => sax(t0 + n.s, n.e - n.s, n.p + shift()));
+  const lastEnd = S.notes[S.notes.length - 1].e;
+  synthPlay = { kind: 'trans', t0, totalSec: lastEnd };
+  startSyncLoop();
 };
-$('#s-play').onclick = () => S.solo && playItems(S.solo, $('#s-bgm').checked, S.soloChords);
+$('#s-play').onclick = () => S.solo && playSolo(S.solo, $('#s-bgm').checked, S.soloChords);
 $('#b-play').onclick = () => playBGM(progression(8), 8);
 $('#t-xml').onclick = () => { const it = transItems(); download('transcription.musicxml', buildXML(it, { m0: 0, m1: totalBars(), title: 'Transcription', bpm: S.bpm }), 'application/xml'); };
 $('#s-xml').onclick = () => S.solo && download('solo.musicxml', buildXML(S.solo, { chords: S.soloChords, m0: 0, m1: S.soloChords.length, title: 'Solo', bpm: S.bpm }), 'application/xml');
 $('#t-mid').onclick = () => download('transcription.mid', makeMidi(transItems(), S.bpm), 'audio/midi');
 $('#s-mid').onclick = () => S.solo && download('solo.mid', makeMidi(S.solo, S.bpm), 'audio/midi');
 
-const STAT = { queued:'排队中…', downloading:'正在下载音频…', converting:'正在转换音频…', transcribing:'AI 正在转谱（可能需要 1–3 分钟）…', 'analyzing key':'正在分析调性和和弦…', separating:'正在分离人声和乐器…', sheetsage:'SheetSage 2 正在转谱（CPU 较慢）…' };
+const STAT = { queued:'排队中…', downloading:'正在下载视频/音频…', converting:'正在转换音频…', transcribing:'AI 正在转谱…', 'analyzing key':'正在分析调性和和弦…', separating:'正在分离人声和乐器…', sheetsage:'SheetSage 2 正在转谱…' };
 $('#go').onclick = async () => {
   const msg = $('#msg'), f = $('#file').files[0], url = $('#url').value.trim();
   msg.className = ''; if (!f && !url) { msg.textContent = '请贴 YouTube 链接或选择文件'; return; }
-  $('#go').disabled = true; msg.textContent = '上传中…';
+  stopAll(); $('#go').disabled = true; msg.textContent = '上传中…';
   try {
     const fd = new FormData(); if (f) fd.append('file', f); fd.append('url', url); fd.append('engine', $('#engine').value); fd.append('stem', $('#stem').value);
     const r = await fetch('/api/transcribe', { method: 'POST', body: fd });
     if (!r.ok) throw new Error((await r.json()).detail || r.status);
     const { id } = await r.json();
     for (;;) {
-      await new Promise(r => setTimeout(r, 2000));
+      await new Promise(r => setTimeout(r, 1500));
       const j = await (await fetch('/api/jobs/' + id)).json();
       if (j.status === 'error') throw new Error(j.error);
       if (j.status === 'done') {
-        const res = j.result; S.notes = res.notes; S.bpm = res.bpm; S.key = res.key; S.target = res.key.tonic; S.songChords = res.chords; S.page = 0;
-        msg.textContent = `完成！识别到 ${res.notes.length} 个音。调性和和弦是自动估计的，不对可在下方手动修改。`; showMain(); break;
+        const res = j.result;
+        S.notes = res.notes; S.bpm = res.bpm; S.key = res.key; S.target = res.key.tonic; S.songChords = res.chords; S.page = 0;
+        setupMedia(res.media_url || null, res.media_type || 'audio');
+        msg.textContent = `完成！识别到 ${res.notes.length} 个音。点「▶ 同步播放」或直接播视频，乐谱光标会自动跟随并翻页。`;
+        showMain(); break;
       }
       msg.textContent = STAT[j.status] || j.status;
     }
