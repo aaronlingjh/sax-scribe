@@ -1,0 +1,12 @@
+basic-pitch[onnx]
+setuptools<81
+yt-dlp
+imageio-ffmpeg
+uvicorn
+python-multipart
+fastapi
+torch
+torchaudio
+demucs
+soundfile
+git+https://github.com/anime-song/SheetSage2-Refined

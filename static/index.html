@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sax Scribe 🎷</title>
+<script src="https://cdn.jsdelivr.net/npm/opensheetmusicdisplay@1.8.9/build/opensheetmusicdisplay.min.js"></script>
+<style>
+:root{--bg:#12100e;--card:#1e1a17;--line:#3a322b;--fg:#f3ead9;--mut:#a89c88;--acc:#e8a33d;--acc2:#c4541f}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,"PingFang SC","Noto Sans SC",sans-serif}
+header{padding:20px 16px 8px;max-width:980px;margin:auto}
+h1{margin:0;font-size:24px}h1 span{color:var(--acc)}
+.sub{color:var(--mut);font-size:13px}
+main{max-width:980px;margin:auto;padding:8px 16px 60px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin:12px 0}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+label{font-size:12px;color:var(--mut);display:flex;flex-direction:column;gap:3px}
+select,input[type=text],input[type=number]{background:#120f0d;color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:8px;font-size:15px;min-width:0}
+input[type=text]{flex:1;min-width:200px}
+button{background:var(--acc);color:#1b1208;border:0;border-radius:9px;padding:9px 14px;font-weight:600;font-size:14px;cursor:pointer}
+button.sec{background:#2d261f;color:var(--fg);border:1px solid var(--line)}
+button:disabled{opacity:.5}
+.tabs{display:flex;gap:6px;margin-top:12px}
+.tabs button{flex:1;background:#2d261f;color:var(--mut);border:1px solid var(--line)}
+.tabs button.on{background:var(--acc);color:#1b1208}
+.score{background:#fff;border-radius:10px;padding:6px;margin-top:10px;overflow-x:auto;color:#000}
+.pill{display:inline-block;background:#2d261f;border:1px solid var(--line);border-radius:20px;padding:3px 10px;margin:2px;font-size:13px}
+.pill b{color:var(--acc)}
+.bars{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px;margin-top:10px}
+.bar{background:#161210;border:1px solid var(--line);border-radius:10px;padding:8px;font-size:13px}
+.bar h4{margin:0 0 4px;font-size:15px;color:var(--acc)}
+.bar small{color:var(--mut)}
+.hide{display:none}
+#msg{color:var(--acc);margin-top:8px;min-height:20px}
+.err{color:#ff7b6b!important}
+</style>
+</head>
+<body>
+<header>
+  <h1>🎷 Sax <span>Scribe</span></h1>
+  <div class="sub">上传视频/音频或贴 YouTube 链接 → 自动识别调性 → 萨克斯乐谱、Solo、BGM 伴奏（转谱在云端完成，手机浏览器可用）</div>
+</header>
+<main>
+<div class="card">
+  <div class="row">
+    <input type="text" id="url" placeholder="YouTube 链接（可留空，改用下面上传文件）">
+    <label>或上传文件<input type="file" id="file" accept="audio/*,video/*"></label>
+  </div>
+  <div class="row" style="margin-top:10px">
+    <label>萨克斯种类
+      <select id="sax">
+        <option value="alto">Alto Sax (Eb)</option>
+        <option value="tenor">Tenor Sax (Bb)</option>
+        <option value="soprano">Soprano Sax (Bb)</option>
+        <option value="bari">Baritone Sax (Eb)</option>
+      </select></label>
+    <label>转谱引擎
+      <select id="engine">
+        <option value="basic">快速：Basic Pitch + 乐器分离（推荐，手机友好）</option>
+        <option value="sheetsage">精准：SheetSage 2（较慢，仅限非商业使用）</option>
+      </select></label>
+    <label>分离
+      <select id="stem"><option value="other">去掉人声，取乐器</option><option value="vocals">只取人声</option><option value="none">不分离</option></select></label>
+    <button id="go">分析并转成谱</button>
+    <button class="sec" id="manual">没有歌，手动选调</button>
+  </div>
+  <div id="msg"></div>
+</div>
+
+<div id="main" class="card hide">
+  <div id="keyinfo"></div>
+  <div class="row" style="margin-top:10px">
+    <label>原曲调
+      <span class="row" style="gap:4px"><select id="okey"></select><select id="omode"><option value="major">大调</option><option value="minor">小调</option></select></span></label>
+    <label>目标调（升/降调）
+      <span class="row" style="gap:4px"><button class="sec" id="down">♭ −1</button><select id="tkey"></select><button class="sec" id="up">♯ +1</button></span></label>
+    <label>速度 BPM<input type="number" id="bpm" min="50" max="220" style="width:90px"></label>
+    <label>风格 Genre
+      <select id="genre">
+        <option value="pop">Pop 流行</option><option value="rock">Rock 摇滚</option><option value="blues">Blues 蓝调</option>
+        <option value="jazz">Jazz 爵士</option><option value="funk">Funk 放克</option><option value="bossa">Bossa Nova</option>
+        <option value="ballad">Ballad 抒情</option>
+      </select></label>
+  </div>
+  <div class="tabs">
+    <button data-t="trans" class="on">转录乐谱</button>
+    <button data-t="solo">Solo 生成</button>
+    <button data-t="bgm">BGM 伴奏</button>
+  </div>
+
+  <div id="p-trans">
+    <div class="row" style="margin-top:10px">
+      <button id="t-play">▶ 播放</button><button class="sec" id="t-stop">■ 停止</button>
+      <button class="sec" id="t-prev">◀</button><span id="t-page" class="sub"></span><button class="sec" id="t-next">▶</button>
+      <button class="sec" id="t-xml">下载 MusicXML</button><button class="sec" id="t-mid">下载 MIDI</button>
+    </div>
+    <div class="score" id="s-trans"></div>
+  </div>
+
+  <div id="p-solo" class="hide">
+    <div class="row" style="margin-top:10px">
+      <label>小节数<select id="sbars"><option>8</option><option>12</option><option>16</option></select></label>
+      <label>和弦来源<select id="csrc"><option value="genre">按风格套用和弦</option><option value="song">用歌曲检测到的和弦</option></select></label>
+      <button id="s-gen">🎲 随机生成新 Solo</button>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <button id="s-play">▶ 播放</button><button class="sec" id="s-stop">■ 停止</button>
+      <label style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" id="s-bgm" checked>带伴奏</label>
+      <button class="sec" id="s-xml">下载 MusicXML</button><button class="sec" id="s-mid">下载 MIDI</button>
+    </div>
+    <div class="score" id="s-solo"></div>
+    <div class="bars" id="g-solo"></div>
+  </div>
+
+  <div id="p-bgm" class="hide">
+    <div class="row" style="margin-top:10px">
+      <button id="b-play">▶ 播放 BGM（循环）</button><button class="sec" id="b-stop">■ 停止</button>
+    </div>
+    <div class="sub" style="margin-top:6px">下面每个小节告诉你该吹什么音阶和和弦音（已按你选的萨克斯写谱音高）。</div>
+    <div class="bars" id="g-bgm"></div>
+  </div>
+</div>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
