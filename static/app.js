@@ -373,7 +373,7 @@ function updateNowLabel(sec) {
       const alt = sp.alter === 1 ? '#' : sp.alter === -1 ? 'b' : '';
       $('#t-note').textContent = `${sp.step}${alt}${sp.oct}`;
     } else {
-      $('#t-note').textContent = '—';
+      $('#t-note').textContent = '无';
     }
   }
 }
@@ -520,17 +520,24 @@ function updateInfo() {
   const pent = k.mode === 'minor' ? [0,3,5,7,10] : [0,2,4,7,9];
   const w = a => a.map(i => nm(wk.t + i, fl)).join(' ');
   $('#keyinfo').innerHTML =
-    `<span class="pill">原曲调 <b>${keyName(k.tonic, k.mode)}</b></span>` +
-    `<span class="pill">现在的调 <b>${keyName(S.target, k.mode)}</b>（${shift() >= 0 ? '+' : ''}${shift()} 半音）</span>` +
-    `<span class="pill">你的萨克斯写谱调 <b>${keyName(wk.t, k.mode)}</b></span>` +
-    `<div style="margin-top:6px" class="sub">音阶（写谱音高）：<b style="color:var(--fg)">${w(ivs)}</b><br>五声音阶：<b style="color:var(--fg)">${w(pent)}</b> ｜ 蓝调音阶：<b style="color:var(--fg)">${w(BLUES)}</b></div>`;
+    `<div class="key-summary">` +
+    `<span class="chip">原曲调 <b>${keyName(k.tonic, k.mode)}</b></span>` +
+    `<span class="chip warm">目标调 <b>${keyName(S.target, k.mode)}</b> (${shift() >= 0 ? '+' : ''}${shift()})</span>` +
+    `<span class="chip accent">萨克斯写谱调 <b>${keyName(wk.t, k.mode)}</b></span>` +
+    `</div>` +
+    `<div class="scales-row">` +
+    `<span>音阶 <b>${w(ivs)}</b></span>` +
+    `<span>五声 <b>${w(pent)}</b></span>` +
+    `<span>蓝调 <b>${w(BLUES)}</b></span>` +
+    `</div>`;
 }
 function guideHTML(chords) {
   const fl = writtenKey().fifths < 0;
-  return chords.map((c, i) => `<div class="bar"><h4>第 ${i + 1} 小节　${wname(c, fl)}</h4>
-    <small>实音和弦 ${nm(c.root, flatsFor(S.key.tonic, S.key.mode))}${c.sfx}</small><br>
-    音阶：<b>${nm(c.root + tr(), fl)} ${c.scLab}</b><br>${c.sc.map(x => nm(c.root + x + tr(), fl)).join(' ')}<br>
-    和弦音：<b>${c.ct.map(x => nm(c.root + x + tr(), fl)).join(' ')}</b><br><small>${c.tip}</small></div>`).join('');
+  return chords.map((c, i) => `<div class="bar"><h4>第 ${i + 1} 小节 ${wname(c, fl)}</h4>
+    <small>实音和弦 ${nm(c.root, flatsFor(S.key.tonic, S.key.mode))}${c.sfx}</small>
+    <div class="bar-notes">${nm(c.root + tr(), fl)} ${c.scLab}: ${c.sc.map(x => nm(c.root + x + tr(), fl)).join(' ')}</div>
+    <div>和弦音 <strong class="mono">${c.ct.map(x => nm(c.root + x + tr(), fl)).join(' ')}</strong></div>
+    <small>${c.tip}</small></div>`).join('');
 }
 function transItems() { return quantize(S.notes || [], S.bpm); }
 function totalBars() { const it = transItems(); return it.length ? Math.ceil((it[it.length - 1].st + it[it.length - 1].d) / 16) : 0; }
@@ -541,8 +548,8 @@ async function render() {
   if (t === 'trans') {
     const tb = totalBars(), pages = Math.max(1, Math.ceil(tb / PER_PAGE));
     S.page = Math.min(S.page, pages - 1);
-    $('#t-page').textContent = `第 ${S.page + 1}/${pages} 页（共 ${tb} 小节）`;
-    if (!tb) { $('#s-trans').innerHTML = '<p style="padding:14px">还没有转录结果：请上传歌曲或贴链接。</p>'; return; }
+    $('#t-page').textContent = `第 ${S.page + 1}/${pages} 页 (共 ${tb} 小节)`;
+    if (!tb) { $('#s-trans').innerHTML = '<div class="empty-score">还没有转录结果，请点击上方「换一首歌」上传视频或音频。</div>'; return; }
     await draw('trans', buildXML(transItems(), { m0: S.page * PER_PAGE, m1: Math.min(tb, (S.page + 1) * PER_PAGE), title: 'Transcription', bpm: S.bpm }));
   } else if (t === 'solo') {
     if (!S.solo) { const b = +$('#sbars').value; const r = genSolo(b); S.solo = r.notes; S.soloChords = r.chords; }
@@ -559,13 +566,70 @@ function fillKeys() {
   [$('#okey'), $('#tkey')].forEach(sel => NS.forEach((n, i) => { const o = document.createElement('option'); o.value = i; o.textContent = (i === 1 || i === 3 || i === 6 || i === 8 || i === 10) ? NS[i] + ' / ' + NF[i] : n; sel.appendChild(o); }));
 }
 fillKeys();
-function showMain() { $('#main').classList.remove('hide'); $('#okey').value = S.key.tonic; $('#omode').value = S.key.mode; $('#tkey').value = S.target; $('#bpm').value = S.bpm; S.solo = null; render(); }
-$('#manual').onclick = () => { S.notes = null; S.songChords = null; setupMedia(null, null); $('#csrc').value = 'genre'; showMain(); $('#msg').textContent = '手动模式：选好调、风格后，到 Solo / BGM 页签。'; };
-document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
-  stopAll(); S.tab = b.dataset.t;
-  document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
-  ['trans','solo','bgm'].forEach(t => $('#p-' + t).classList.toggle('hide', t !== S.tab)); render();
+
+function switchTab(tab) {
+  stopAll();
+  S.tab = tab;
+  document.querySelectorAll('.desk-tabs button').forEach(x => {
+    const on = x.dataset.t === tab;
+    x.classList.toggle('on', on);
+    x.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+  document.querySelectorAll('.mob-nav button[data-mt]').forEach(x => {
+    x.classList.toggle('on', x.dataset.mt === tab);
+  });
+  ['trans', 'solo', 'bgm'].forEach(t => $('#p-' + t).classList.toggle('hide', t !== S.tab));
+  if ($('#main').classList.contains('hide')) showMain();
+  else render();
+}
+
+function setIntakeOpen(open) {
+  $('#intake').classList.toggle('hide', !open);
+  $('#toggle-intake').classList.toggle('hide', open);
+  if (open) window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function showMain() {
+  $('#main').classList.remove('hide');
+  $('#okey').value = S.key.tonic;
+  $('#omode').value = S.key.mode;
+  $('#tkey').value = S.target;
+  $('#bpm').value = S.bpm;
+  S.solo = null;
+  setIntakeOpen(false);
+  render();
+}
+
+// Sax segmented pills <-> hidden select sync
+document.querySelectorAll('#sax-pills button').forEach(btn => {
+  btn.onclick = () => {
+    $('#sax').value = btn.dataset.sax;
+    document.querySelectorAll('#sax-pills button').forEach(b => b.classList.toggle('on', b === btn));
+    render();
+  };
 });
+
+// Dropzone feedback
+const dz = $('#dropzone');
+$('#file').addEventListener('change', () => {
+  const f = $('#file').files[0];
+  $('#file-label').textContent = f ? `已选择：${f.name}` : '手机可直接从相册或文件中选取';
+});
+['dragenter', 'dragover'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.add('drag'); }));
+['dragleave', 'drop'].forEach(ev => dz.addEventListener(ev, () => dz.classList.remove('drag')));
+
+$('#toggle-intake').onclick = () => setIntakeOpen(true);
+$('#mob-upload').onclick = () => setIntakeOpen(true);
+$('#manual').onclick = () => {
+  S.notes = null; S.songChords = null; setupMedia(null, null);
+  $('#csrc').value = 'genre';
+  $('#msg').textContent = '已进入手动选调模式，可直接在下方练习 Solo 或 BGM。';
+  S.tab = 'solo';
+  showMain();
+  switchTab('solo');
+};
+document.querySelectorAll('.desk-tabs button').forEach(b => b.onclick = () => switchTab(b.dataset.t));
+document.querySelectorAll('.mob-nav button[data-mt]').forEach(b => b.onclick = () => switchTab(b.dataset.mt));
 $('#okey').onchange = $('#omode').onchange = () => { const old = S.key.tonic, d = mod(S.target - old); S.key = { tonic: +$('#okey').value, mode: $('#omode').value }; S.target = mod(S.key.tonic + d); $('#tkey').value = S.target; regen(); };
 $('#tkey').onchange = () => { S.target = +$('#tkey').value; render(); };
 $('#up').onclick = () => { S.target = mod(S.target + 1); $('#tkey').value = S.target; render(); };
